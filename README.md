@@ -1,5 +1,5 @@
 ## Dev Notes !IMPORTANT:
-1. Be familiar with git conventions, DO NOT BATCH COMMIT (if this happens i will rollback your commit and make you recommit)
+1. Be familiar with git conventions, DO NOT BATCH COMMIT ON FEATURE/BUGFIX/REFACTOR BRANCHES (if this happens i will rollback your commit and make you recommit)
 - for commits/changes that do not affect app functionality (e.g updating README.md or moving files from folders)
 ```
 git commit -m "chore: <commit-message>"
