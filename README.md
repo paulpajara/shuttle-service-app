@@ -1,6 +1,6 @@
 ## Dev Notes !IMPORTANT:
-1. Be familiar with git conventions, DO NOT BATCH COMMIT ON FEATURE/BUGFIX/REFACTOR BRANCHES (if this happens i will rollback your commit and make you recommit)
-- for commits/changes that do not affect app functionality (e.g updating README.md or moving files from folders)
+1. Be familiar with git conventions, DO NOT BATCH COMMIT ON FEATURE/BUGFIX/REFACTOR BRANCHES (if this happens i will rollback your commit and make you recommit) and ALWAYS REMEMBER TO PULL FROM THE MAIN BRANCH
+- For commits/changes that do not affect app functionality (e.g updating README.md or moving files from folders)
 ```
 git commit -m "chore: <commit-message>"
 ```
@@ -30,6 +30,7 @@ git commit -m "style: <commit-message>"
 2. Work on your own branches and name them specifically
 - Use descriptive branch names
 - Create a new branch every time you work on a specific task.
+- Always check if someone is already working on your specific task and has made a branch for it
 
 Follow this format:
 ```
