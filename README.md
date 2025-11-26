@@ -85,18 +85,23 @@ git checkout -b chore/remove-unused-imports
 ```
 
 ## Setup
-1. Copy `.env.example` to `.env` and fill values (MONGO_URI, JWT_SECRET).
-2. Install deps:
+1. Install Node.js
+2. If using VSCODE and npm won't run use this cmd inside the root directory
+```
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+3. Copy `.env.example` to `.env` and fill values (MONGO_URI, JWT_SECRET). //TODO
+4. Install deps:
    ```
    npm install
    ```
-3. Start MongoDB locally or use Atlas.
-4. Seed sample users:
+5. Start MongoDB locally or use Atlas.
+6. Seed sample users:
    ```
    npm run seed
    ```
    will upload later for backend testing
-5. Start server:
+7. Start server:
    ```
    npm run dev
    ```
