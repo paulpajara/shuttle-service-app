@@ -1,127 +1,194 @@
 /**
  * AuthContext
  * - manages user state & token persistence
+ * - supports SecureStore on mobile and AsyncStorage on web
  * - registers Expo push token on login/restore
  * - initializes Socket.IO after login
- * - requests notification permissions and re-registers token when app becomes active
+ * - re-registers push token when app becomes active
  */
-import React, { createContext, useState, useEffect, useRef } from 'react';
-import * as SecureStore from 'expo-secure-store';
-import * as Notifications from 'expo-notifications';
-import { AppState } from 'react-native';
-import { api } from '../api/axios';
-import { initSocket, disconnectSocket, getSocket } from '../api/socket';
+
+import React, { createContext, useState, useEffect, useRef } from "react";
+import { Platform, AppState } from "react-native";
+import * as Notifications from "expo-notifications";
+
+// STORAGE (web uses AsyncStorage, mobile uses SecureStore)
+import * as SecureStore from "expo-secure-store";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+
+// API + Socket
+import { api } from "../api/axios";
+import { initSocket, disconnectSocket } from "../api/socket";
 
 export const AuthContext = createContext();
 
+/* ============================================================
+   STORAGE HELPERS – WEB FIX
+   ============================================================ */
+
+async function saveToken(key, value) {
+    if (Platform.OS === "web") return AsyncStorage.setItem(key, value);
+    return SecureStore.setItemAsync(key, value);
+}
+
+async function loadToken(key) {
+    if (Platform.OS === "web") return AsyncStorage.getItem(key);
+    return SecureStore.getItemAsync(key);
+}
+
+async function deleteToken(key) {
+    if (Platform.OS === "web") return AsyncStorage.removeItem(key);
+    return SecureStore.deleteItemAsync(key);
+}
+
+/* ============================================================
+   AUTH PROVIDER
+   ============================================================ */
+
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
-  const [ready, setReady] = useState(false);
-  const appState = useRef(AppState.currentState);
+    const [user, setUser] = useState(null);
+    const [ready, setReady] = useState(false);
 
-  useEffect(() => {
-    (async () => {
-      const token = await SecureStore.getItemAsync('token');
-      if (token) {
-        try {
-          const res = await api.get('/auth/me');
-          if (res.data && res.data.user) {
-            setUser(res.data.user);
-            initSocket(token);
-            // register push token
-            await ensurePushTokenRegistered();
-          } else {
-            await SecureStore.deleteItemAsync('token');
-          }
-        } catch (err) {
-          console.warn('auth restore failed', err.message);
-          await SecureStore.deleteItemAsync('token');
+    const appState = useRef(AppState.currentState);
+
+    /* ----------------------------------------
+       RESTORE LOGIN ON APP START
+    ---------------------------------------- */
+    useEffect(() => {
+        (async () => {
+            const token = await loadToken("token");
+
+            if (token) {
+                try {
+                    const res = await api.get("/auth/me");
+                    if (res.data?.user) {
+                        setUser(res.data.user);
+                        initSocket(token);
+                        await ensurePushTokenRegistered();
+                    } else {
+                        await deleteToken("token");
+                    }
+                } catch (err) {
+                    console.warn("Auth restore failed:", err.message);
+                    await deleteToken("token");
+                }
+            }
+
+            setReady(true);
+        })();
+
+        // AppState listener (mobile only)
+        const subscription =
+            AppState.addEventListener?.("change", handleAppStateChange);
+
+        return () => subscription?.remove?.();
+    }, []);
+
+    /* ----------------------------------------
+       Re-register push token when returning to foreground
+    ---------------------------------------- */
+    async function handleAppStateChange(next) {
+        if (appState.current.match(/inactive|background/) && next === "active") {
+            try {
+                await ensurePushTokenRegistered();
+            } catch (err) {
+                console.warn("Push token re-register failed:", err.message);
+            }
         }
-      }
-      setReady(true);
-    })();
-
-    // AppState listener to re-register push token when app becomes active
-    const sub = AppState.addEventListener ? AppState.addEventListener('change', _handleAppStateChange) : null;
-    return () => {
-      if (sub && sub.remove) sub.remove();
-    };
-  }, []);
-
-  async function _handleAppStateChange(nextAppState) {
-    if (appState.current.match(/inactive|background/) && nextAppState === 'active') {
-      // app came to foreground — re-register token in case it changed
-      try {
-        await ensurePushTokenRegistered();
-      } catch (err) {
-        console.warn('re-register token failed', err.message);
-      }
+        appState.current = next;
     }
-    appState.current = nextAppState;
-  }
 
-  // requests notification permissions and registers token with backend
-  async function ensurePushTokenRegistered() {
-    try {
-      const { status: existingStatus } = await Notifications.getPermissionsAsync();
-      let finalStatus = existingStatus;
-      if (existingStatus !== 'granted') {
-        const { status } = await Notifications.requestPermissionsAsync();
-        finalStatus = status;
-      }
-      if (finalStatus !== 'granted') {
-        console.warn('Notification permission not granted');
-        return null;
-      }
-      const tokenData = await Notifications.getExpoPushTokenAsync();
-      const token = tokenData?.data;
-      if (!token) return null;
+    /* ----------------------------------------
+       Register Expo Push Token
+    ---------------------------------------- */
+    async function ensurePushTokenRegistered() {
+        try {
+            // WEB DOES NOT SUPPORT NOTIFICATIONS → skip
+            if (Platform.OS === "web") return null;
 
-      // send to server if user is authenticated
-      const localToken = await SecureStore.getItemAsync('pushToken');
-      if (localToken === token) return token; // already registered
+            const { status: existingStatus } =
+                await Notifications.getPermissionsAsync();
 
-      // POST to backend (backend will dedupe)
-      try {
-        await api.post('/notifications/register', { token });
-        await SecureStore.setItemAsync('pushToken', token);
-      } catch (err) {
-        console.warn('Failed to register token to backend', err.message);
-      }
-      return token;
-    } catch (err) {
-      console.warn('ensurePushTokenRegistered error', err.message);
-      return null;
+            let finalStatus = existingStatus;
+            if (existingStatus !== "granted") {
+                const { status } = await Notifications.requestPermissionsAsync();
+                finalStatus = status;
+            }
+
+            if (finalStatus !== "granted") {
+                console.warn("Push notifications not granted.");
+                return null;
+            }
+
+            const tokenData = await Notifications.getExpoPushTokenAsync();
+            const token = tokenData?.data;
+            if (!token) return null;
+
+            const savedToken = await loadToken("pushToken");
+            if (savedToken === token) return token;
+
+            // Send to backend
+            try {
+                await api.post("/notifications/register", { token });
+                await saveToken("pushToken", token);
+            } catch (err) {
+                console.warn("Backend token register failed:", err.message);
+            }
+
+            return token;
+        } catch (err) {
+            console.warn("Push token error:", err.message);
+            return null;
+        }
     }
-  }
 
-  async function login(email, password) {
-    const res = await api.post('/auth/login', { email, password });
-    if (res.data && res.data.token) {
-      await SecureStore.setItemAsync('token', res.data.token);
-      setUser(res.data.user);
-      initSocket(res.data.token);
-      // register token
-      await ensurePushTokenRegistered();
+    /* ----------------------------------------
+       LOGIN FUNCTION
+    ---------------------------------------- */
+    async function login(email, password) {
+        const res = await api.post("/auth/login", { email, password });
+
+        if (res.data?.token) {
+            await saveToken("token", res.data.token);
+            setUser(res.data.user);
+            initSocket(res.data.token);
+
+            await ensurePushTokenRegistered();
+        }
+
+        return res.data;
     }
-    return res.data;
-  }
 
-  async function register(payload) {
-    const res = await api.post('/auth/register', payload);
-    return res.data;
-  }
+    /* ----------------------------------------
+       REGISTER FUNCTION
+    ---------------------------------------- */
+    async function register(payload) {
+        const res = await api.post("/auth/register", payload);
+        return res.data;
+    }
 
-  async function logout() {
-    await SecureStore.deleteItemAsync('token');
-    // keep push token on server — optional: call backend to remove token if desired
-    disconnectSocket();
-    setUser(null);
-  }
+    /* ----------------------------------------
+       LOGOUT FUNCTION
+    ---------------------------------------- */
+    async function logout() {
+        await deleteToken("token");
+        disconnectSocket();
+        setUser(null);
+    }
 
-  return (
-    <AuthContext.Provider value={{ user, ready, login, register, logout }}>
-      {children}
-    </AuthContext.Provider>
-  );
+    /* ----------------------------------------
+       PROVIDER
+    ---------------------------------------- */
+    return (
+        <AuthContext.Provider
+            value={{
+                user,
+                ready,
+                login,
+                register,
+                logout,
+            }}
+        >
+            {children}
+        </AuthContext.Provider>
+    );
 }

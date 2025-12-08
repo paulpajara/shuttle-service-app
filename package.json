@@ -25,6 +25,8 @@
   },
   "homepage": "https://github.com/paulpajara/shuttle-service-app#readme",
   "dependencies": {
+    "@react-native-async-storage/async-storage": "^2.2.0",
+    "@react-native-community/datetimepicker": "^8.5.1",
     "@react-navigation/bottom-tabs": "^7.8.6",
     "@react-navigation/native": "^7.1.21",
     "@react-navigation/native-stack": "^7.8.0",
@@ -40,6 +42,7 @@
     "expo-status-bar": "^3.0.8",
     "expo-task-manager": "^14.0.8",
     "express": "^5.1.0",
+    "haversine-distance": "^1.2.4",
     "jsonwebtoken": "^9.0.2",
     "moment": "^2.30.1",
     "mongodb": "^7.0.0",
@@ -54,6 +57,7 @@
     "react-native-safe-area-context": "^5.6.2",
     "react-native-screens": "^4.18.0",
     "react-native-web": "^0.18.12",
+    "react-native-web-maps": "^0.3.0",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1"
   }
