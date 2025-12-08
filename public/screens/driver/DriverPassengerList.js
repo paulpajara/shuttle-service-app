@@ -1,31 +1,97 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, TextInput, FlatList, TouchableOpacity, ActivityIndicator, Alert } from 'react-native';
+import { SafeAreaView, View, Text, TextInput, FlatList, TouchableOpacity, ActivityIndicator, Alert, Modal } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import api from '../../api/axios';
+import { api } from '../../api/axios';
+import DriverBoardPassenger from './DriverBoardPassenger';
 
-export default function DriverPassengerList({ forceMock = false, mockTrip = null, mockPassengers = [] }) {
+
+
+export default function DriverPassengerList({ route, navigation, forceMock = false, mockTrip = null, mockPassengers = [] }) {
   const [loading, setLoading] = useState(false);
-  const [trip, setTrip] = useState(mockTrip);
-  const [passengers, setPassengers] = useState(mockPassengers || []);
+  const trip = route?.params?.trip || mockTrip;
+  const passengers = route?.params?.passengers || mockPassengers;
+  const [filteredPassengers, setFilteredPassengers] = useState(passengers);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [showBoardModal, setShowBoardModal] = useState(false);
+  const [selectedPassenger, setSelectedPassenger] = useState(null);
+  const [modalLoading, setModalLoading] = useState(false);
 
   useEffect(() => {
     let mounted = true;
+
+    // If we have passengers from route params, use those (preview mode)
+    if (passengers && passengers.length > 0) {
+      setFilteredPassengers(passengers);
+      setLoading(false);
+      return;
+    }
+
+    // helper to normalize ride -> passenger shape used by this UI
+    const mapRidesToPassengers = (rides) => rides.map((r, idx) => {
+      const passenger = r.passenger || r.passengerName || {};
+      return {
+        id: r._id || r.id || `ride_${idx}`,
+        name: (passenger.name) || r.name || String(passenger) || 'Unknown',
+        seat: r.seat || r.seatNumber || String(idx + 1),
+        pickup: r.pickupStop || r.pickup || r.pickupStopName || '',
+        status: (r.status || '').toString(),
+      };
+    });
+
     async function fetchData() {
       setLoading(true);
       try {
         if (forceMock && mockPassengers && mockPassengers.length) {
-          setTrip(mockTrip || null);
-          setPassengers(mockPassengers);
+          setFilteredPassengers(mockPassengers);
           setLoading(false);
           return;
         }
 
-        const res = await api.get('/rides');
-        if (!mounted) return;
-        setTrip(res.data.trip || null);
-        setPassengers(res.data.passengers || []);
+        try {
+          const res = await api.get('/rides');
+          if (!mounted) return;
+
+          if (res.data && (res.data.passengers || res.data.trip)) {
+            setFilteredPassengers(res.data.passengers || []);
+            return;
+          }
+
+          if (res.data && Array.isArray(res.data.rides)) {
+            const rides = res.data.rides;
+            setFilteredPassengers(mapRidesToPassengers(rides));
+            return;
+          }
+        } catch (err) {
+          console.debug('GET /rides failed or not-driver endpoint', err?.response?.status || err?.message || err);
+        }
+
+        try {
+          const a = await api.get('/assignments');
+          if (!mounted) return;
+          const assignments = (a.data && a.data.assignments) || [];
+
+          if (assignments[0] && assignments[0]._id) {
+            try {
+              const r = await api.get('/rides', { params: { tripId: assignments[0]._id } });
+              if (!mounted) return;
+              if (r.data && r.data.passengers) {
+                setFilteredPassengers(r.data.passengers);
+                return;
+              }
+              if (r.data && Array.isArray(r.data.rides)) {
+                setFilteredPassengers(mapRidesToPassengers(r.data.rides));
+                return;
+              }
+            } catch (err) {
+              console.debug('GET /rides?tripId failed', err?.message || err);
+            }
+          }
+
+          setFilteredPassengers([]);
+        } catch (err) {
+          console.warn('DriverPassengerList fetchData failed', err?.message || err);
+        }
       } catch (err) {
         console.warn('DriverPassengerList fetchData failed', err?.message || err);
       } finally {
@@ -39,10 +105,10 @@ export default function DriverPassengerList({ forceMock = false, mockTrip = null
 
   const filtered = useMemo(() => {
     const q = (search || '').trim().toLowerCase();
-    return passengers.filter(p => {
-      // status filter
+    return filteredPassengers.filter(p => {
+      // status filter (booked, boarded, cancelled, completed)
       if (statusFilter && statusFilter !== 'ALL') {
-        if ((p.status || '').toUpperCase() !== statusFilter) return false;
+        if (((p.status || '').toString().toLowerCase()) !== statusFilter.toString().toLowerCase()) return false;
       }
 
       // search filter (name, seat, pickup/stop)
@@ -52,15 +118,17 @@ export default function DriverPassengerList({ forceMock = false, mockTrip = null
       const pickup = (p.pickup || '').toLowerCase();
       return name.includes(q) || seat.includes(q) || pickup.includes(q);
     });
-  }, [search, passengers, statusFilter]);
+  }, [search, filteredPassengers, statusFilter]);
 
-  const boardedCount = useMemo(() => passengers.filter(p => p.status === 'BOARDED').length, [passengers]);
+  const boardedCount = useMemo(() => filteredPassengers.filter(p => (p.status || '').toString().toLowerCase() === 'boarded').length, [filteredPassengers]);
 
   async function updateStatus(rideId, action) {
     if (!rideId) return;
 
-    // optimistic update
-    setPassengers(prev => prev.map(p => p.id === rideId ? { ...p, status: action === 'board' ? 'BOARDED' : action === 'complete' ? 'COMPLETED' : p.status } : p));
+    setPassengers(prev => prev.map(p => p.id === rideId ? { ...p, status: action === 'board' ? 'boarded' : action === 'complete' ? 'completed' : p.status } : p));
+
+    // In preview/mock mode, don't call the backend - just update local state
+    if (forceMock) return;
 
     try {
       if (action === 'board') await api.post(`/rides/${rideId}/board`);
@@ -68,7 +136,6 @@ export default function DriverPassengerList({ forceMock = false, mockTrip = null
     } catch (err) {
       console.warn('updateStatus failed', err?.message || err);
       Alert.alert('Update failed', err?.response?.data?.error || err?.message || 'Could not update status');
-      // rollback: try re-fetch
       try {
         setLoading(true);
         const res = await api.get('/rides');
@@ -82,8 +149,10 @@ export default function DriverPassengerList({ forceMock = false, mockTrip = null
     }
   }
 
-  return (
-    <View style={{ flex: 1, backgroundColor: '#f2f4f7' }}>
+
+  /*  UI Rendering */
+  const renderHeader = () => (
+    <View>
       <View style={{ padding: 12, backgroundColor: '#2b6cb0' }}>
         <View style={{ alignItems: 'center', marginBottom: 8 }}>
           <Text style={{ color: 'white', fontWeight: '800', fontSize: 16 }}>Passenger List</Text>
@@ -104,7 +173,7 @@ export default function DriverPassengerList({ forceMock = false, mockTrip = null
 
       {/* Status filter buttons */}
       <View style={{ flexDirection: 'row', marginHorizontal: 10, marginBottom: 8, alignItems: 'center' }}>
-        {['ALL', 'NOT_BOARDED', 'BOARDED', 'CANCELLED', 'COMPLETED'].map(s => (
+        {['ALL', 'booked', 'boarded', 'cancelled', 'completed'].map(s => (
           <TouchableOpacity
             key={s}
             onPress={() => setStatusFilter(s)}
@@ -116,19 +185,16 @@ export default function DriverPassengerList({ forceMock = false, mockTrip = null
               backgroundColor: statusFilter === s ? '#3d2fff' : '#eef2ff'
             }}
           >
-            <Text style={{ color: statusFilter === s ? 'white' : '#333', fontWeight: statusFilter === s ? '700' : '600', fontSize: 12 }}>{s.replace('_', ' ')}</Text>
+            <Text style={{ color: statusFilter === s ? 'white' : '#333', fontWeight: statusFilter === s ? '700' : '600', fontSize: 12 }}>{s === 'ALL' ? s : s.toUpperCase().replace('_', ' ')}</Text>
           </TouchableOpacity>
         ))}
       </View>
+    </View>
+  );
 
-      {!loading && passengers.length === 0 && (
-        <View style={{ marginHorizontal: 10, padding: 10 }}>
-          <Text style={{ fontWeight: '700', color: '#c0392b' }}>No passengers found</Text>
-          <Text style={{ marginTop: 6 }}>passengers.length: {passengers.length}</Text>
-        </View>
-      )}
-
-      {loading ? (
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: '#f2f4f7' }}>
+      {loading && filteredPassengers.length === 0 ? (
         <ActivityIndicator size="large" style={{ marginTop: 20 }} />
       ) : (
         <FlatList
@@ -136,6 +202,7 @@ export default function DriverPassengerList({ forceMock = false, mockTrip = null
           keyExtractor={(item) => String(item.id)}
           style={{ flex: 1 }}
           contentContainerStyle={{ paddingBottom: 40 }}
+          ListHeaderComponent={renderHeader}
           renderItem={({ item, index }) => (
             <View style={{ flexDirection: 'row', backgroundColor: '#fff', marginHorizontal: 10, marginBottom: 10, borderRadius: 6, padding: 12, borderWidth: 1, borderColor: '#e6e6e6', alignItems: 'center' }}>
               <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: '#3d2fff', alignItems: 'center', justifyContent: 'center', marginRight: 12 }}>
@@ -144,20 +211,20 @@ export default function DriverPassengerList({ forceMock = false, mockTrip = null
               <View style={{ flex: 1 }}>
                 <Text style={{ fontWeight: '700', fontSize: 15 }}>{item.name}</Text>
                 <Text style={{ marginTop: 4, color: '#333' }}>Pick-Up: {item.pickup}</Text>
-                <Text style={{ marginTop: 4, color: '#666', fontWeight: '700' }}>Status: {item.status}</Text>
+                <Text style={{ marginTop: 4, color: '#666', fontWeight: '700' }}>Status: {(item.status || '').toString().toUpperCase()}</Text>
               </View>
               <View style={{ marginLeft: 8 }}>
-                {item.status === 'NOT_BOARDED' && (
-                  <TouchableOpacity onPress={() => updateStatus(item.id, 'board')} style={{ backgroundColor: '#2ecc71', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 4 }}>
+                {(item.status || '').toString().toLowerCase() === 'booked' && (
+                  <TouchableOpacity onPress={() => { setSelectedPassenger(item); setShowBoardModal(true); }} style={{ backgroundColor: '#2ecc71', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 4 }}>
                     <Text style={{ color: 'white', fontWeight: '700' }}>BOARD</Text>
                   </TouchableOpacity>
                 )}
-                {item.status === 'BOARDED' && (
+                {(item.status || '').toString().toLowerCase() === 'boarded' && (
                   <TouchableOpacity onPress={() => updateStatus(item.id, 'complete')} style={{ backgroundColor: '#e67e22', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 4 }}>
                     <Text style={{ color: 'white', fontWeight: '700' }}>COMPLETE</Text>
                   </TouchableOpacity>
                 )}
-                {item.status === 'CANCELLED' && (
+                {(item.status || '').toString().toLowerCase() === 'cancelled' && (
                   <View style={{ backgroundColor: '#c0392b', paddingVertical: 6, paddingHorizontal: 12, borderRadius: 4 }}>
                     <Text style={{ color: 'white', fontWeight: '700' }}>CANCELLED</Text>
                   </View>
@@ -173,6 +240,38 @@ export default function DriverPassengerList({ forceMock = false, mockTrip = null
           )}
         />
       )}
-    </View>
+
+      {/* Board passenger modal */}
+      <Modal transparent animationType="fade" visible={showBoardModal} onRequestClose={() => setShowBoardModal(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', alignItems: 'center' }}>
+          {/* backdrop clickable area to dismiss */}
+          <TouchableOpacity style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} activeOpacity={1} onPress={() => { setShowBoardModal(false); setSelectedPassenger(null); }} />
+
+          <DriverBoardPassenger
+            passenger={selectedPassenger}
+            loading={modalLoading}
+            onConfirm={async (p) => {
+              if (!p || !p.id) {
+                setShowBoardModal(false);
+                setSelectedPassenger(null);
+                return;
+              }
+              setModalLoading(true);
+              try {
+                await updateStatus(p.id, 'board');
+              } finally {
+                setModalLoading(false);
+                setShowBoardModal(false);
+                setSelectedPassenger(null);
+              }
+            }}
+            onCancel={() => {
+              setShowBoardModal(false);
+              setSelectedPassenger(null);
+            }}
+          />
+        </View>
+      </Modal>
+    </SafeAreaView>
   );
 }
