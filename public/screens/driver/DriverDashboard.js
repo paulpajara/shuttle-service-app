@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, Button, FlatList } from 'react-native';
+import { View, Text, Button, FlatList, Platform } from 'react-native';
 import * as TaskManager from 'expo-task-manager';
 import * as Location from 'expo-location';
 import * as SecureStore from 'expo-secure-store';
 import { api } from '../../api/axios';
+import { mockTrip, mockPassengers } from '../../mocks/passengers';
 
 const TASK_NAME = 'BACKGROUND_TELEMETRY_TASK';
 
@@ -113,6 +114,10 @@ export default function DriverDashboard({ navigation }) {
       <Button title='Manual Telemetry (send one)' onPress={() => navigation.navigate('Telemetry')} />
       <View style={{height:12}} />
       <Button title={tracking ? 'Stop Background Tracking' : 'Start Background Tracking'} onPress={() => tracking ? stopTracking() : startTracking()} />
+      <View style={{height:12}} />
+      <Button title='Live Map' onPress={() => navigation.navigate('DriverLiveMap', { trip: mockTrip })} />
+      <View style={{height:12}} />
+      <Button title='Passenger List' onPress={() => navigation.navigate('DriverPassengerList', { trip: mockTrip, passengers: mockPassengers })} />
       <Text style={{ fontWeight:'bold', marginTop:12 }}>Assigned Trips</Text>
       <FlatList
         data={assignments}
